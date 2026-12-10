@@ -1,0 +1,3 @@
+Placer ici le fichier : supabase-2.45.4.min.js
+Source : https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js
+(téléchargé une fois, puis commité tel quel dans le dépôt, dossier vendor/). Sans ce fichier, l'app bascule sur jsDelivr puis unpkg.
