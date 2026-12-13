@@ -1,0 +1,26 @@
+FINTRACK — PAQUET DE DÉPLOIEMENT (GitHub Pages)
+
+FICHIERS À METTRE À LA RACINE DU DÉPÔT (même dossier, pas de sous-dossier) :
+  index.html                  version corrigée et fusionnée
+  sw.js                       service worker v4 (inchangé)
+  supabase-2.45.4.min.js      SDK Supabase 2.45.4 hébergé localement (nom exact, avec les points)
+  manifest.webmanifest        fourni ici ; si vous en avez déjà un qui fonctionne, gardez le vôtre (le service worker en a besoin pour s'installer)
+  icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png, favicon.png : VOS icônes existantes, à conserver
+
+IMPORTANT
+- Le SDK doit être à la RACINE (et non dans vendor/) : index.html et sw.js le cherchent à côté d'eux.
+  S'il est absent, l'application bascule automatiquement sur jsDelivr puis unpkg.
+- Ne supprimez rien d'autre dans le dépôt avant d'avoir testé.
+- Gardez une copie de l'ancien index.html pour pouvoir revenir en arrière.
+
+CONTRÔLE D'INTÉGRITÉ DU SDK (sha256) :
+  voir SHA256.txt ; à comparer avec le fichier jsDelivr d'origine (sha256sum).
+
+APRÈS DÉPLOIEMENT
+- Ouvrir l'application deux fois (la 2e ouverture charge la nouvelle version).
+- Faire les tests listés dans le message de livraison avant d'ouvrir aux utilisateurs.
+
+ANDROID NATIF (Capacitor) — fichiers NON modifiés :
+  FinTrackAlarmPlugin.java, AndroidManifest (ajouts)
+  Restent à fournir/vérifier côté projet Android : AlarmReceiver.java et BootReceiver.java
+  (déclarés dans le manifeste mais non fournis pour vérification).
