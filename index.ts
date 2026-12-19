@@ -1,28 +1,29 @@
-// Edge Function Supabase : webhook de paiement idempotent (générique / multi-prestataires).
+// Edge Function Supabase : jeton signé des droits d'écriture (essai / abonnement).
+// Empêche la falsification du cache local et l'étalement de l'essai hors ligne.
 // Variables d'environnement requises (Supabase Secrets) :
 //   SUPABASE_URL
-//   SUPABASE_SERVICE_ROLE_KEY
-//   PAYMENT_WEBHOOK_SECRET
-//
-// Tarifs officiels FinTrack (FCFA) :
-//   monthly    :  2 500 FCFA ->  30 jours
-//   quarterly  :  6 500 FCFA ->  90 jours
-//   semiannual : 12 000 FCFA -> 180 jours
-//   annual     : 22 000 FCFA -> 365 jours
+//   SUPABASE_ANON_KEY
+//   ENTITLEMENT_SIGNING_SECRET  (chaîne aléatoire longue, >= 32 caractères)
 //
 // Déploiement :
-//   supabase functions deploy payment-webhook --no-verify-jwt
+//   supabase functions deploy entitlement-token --no-verify-jwt=false
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 
-const PLANS: Record<string, { amountXaf: number; days: number }> = {
-  monthly: { amountXaf: 2500, days: 30 },
-  quarterly: { amountXaf: 6500, days: 90 },
-  semiannual: { amountXaf: 12000, days: 180 },
-  annual: { amountXaf: 22000, days: 365 }
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
 };
 
-async function hmacHex(body: string, secret: string): Promise<string> {
+function toBase64Url(input: Uint8Array | string): string {
+  const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
+  let bin = "";
+  bytes.forEach((b) => { bin += String.fromCharCode(b); });
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function signPayload(payloadB64: string, secret: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(secret),
@@ -30,73 +31,76 @@ async function hmacHex(body: string, secret: string): Promise<string> {
     false,
     ["sign"]
   );
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
-  return Array.from(sig).map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payloadB64)));
+  return toBase64Url(sig);
 }
 
 Deno.serve(async (req) => {
-  if (req.method !== "POST") {
-    return new Response(JSON.stringify({ error: "method_not_allowed" }), { status: 405 });
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: CORS_HEADERS });
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const webhookSecret = Deno.env.get("PAYMENT_WEBHOOK_SECRET");
-  if (!supabaseUrl || !serviceRoleKey || !webhookSecret) {
-    return new Response(JSON.stringify({ error: "missing_server_config" }), { status: 500 });
+  const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const signingSecret = Deno.env.get("ENTITLEMENT_SIGNING_SECRET");
+  if (!supabaseUrl || !supabaseAnonKey || !signingSecret) {
+    return new Response(JSON.stringify({ error: "missing_server_config" }), {
+      status: 500,
+      headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+    });
   }
 
-  const rawBody = await req.text();
-  const signature = req.headers.get("x-fintrack-signature") ?? "";
-  const expected = await hmacHex(rawBody, webhookSecret);
-  if (!signature || !safeEqual(signature.toLowerCase(), expected.toLowerCase())) {
-    return new Response(JSON.stringify({ error: "invalid_signature" }), { status: 401 });
+  const authHeader = req.headers.get("Authorization") ?? "";
+  if (!authHeader.startsWith("Bearer ")) {
+    return new Response(JSON.stringify({ error: "not_authenticated" }), {
+      status: 401,
+      headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+    });
   }
 
-  let body: { event_id?: string; provider?: string; user_id?: string; plan?: string; amount_xaf?: number; status?: string };
-  try {
-    body = JSON.parse(rawBody);
-  } catch {
-    return new Response(JSON.stringify({ error: "invalid_json" }), { status: 400 });
-  }
-
-  if (body.status !== "paid" && body.status !== "succeeded") {
-    return new Response(JSON.stringify({ ignored: true, reason: "status_not_paid" }), { status: 200 });
-  }
-
-  const plan = body.plan && PLANS[body.plan];
-  if (!body.event_id || !body.user_id || !body.provider || !plan) {
-    return new Response(JSON.stringify({ error: "missing_or_invalid_fields" }), { status: 400 });
-  }
-
-  if (Number(body.amount_xaf) !== plan.amountXaf) {
-    return new Response(JSON.stringify({ error: "amount_mismatch" }), { status: 400 });
-  }
-
-  const admin = createClient(supabaseUrl, serviceRoleKey);
-  const { data, error } = await admin.rpc("fintrack_grant_paid_plan", {
-    p_user_id: body.user_id,
-    p_plan: body.plan,
-    p_days: plan.days,
-    p_event_id: body.event_id,
-    p_provider: body.provider,
-    p_amount_xaf: plan.amountXaf,
-    p_raw: body
+  const client = createClient(supabaseUrl, supabaseAnonKey, {
+    global: { headers: { Authorization: authHeader } }
   });
 
-  if (error) {
-    return new Response(JSON.stringify({ error: "grant_failed", detail: error.message }), { status: 500 });
+  const { data: userData, error: userErr } = await client.auth.getUser();
+  if (userErr || !userData?.user) {
+    return new Response(JSON.stringify({ error: "not_authenticated" }), {
+      status: 401,
+      headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+    });
   }
 
-  return new Response(JSON.stringify(data), {
+  const { data: entitlement, error: rpcErr } = await client.rpc("fintrack_entitlement");
+  if (rpcErr || !entitlement) {
+    return new Response(JSON.stringify({ error: "entitlement_lookup_failed", detail: rpcErr?.message }), {
+      status: 500,
+      headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+    });
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const claims = {
+    sub: userData.user.id,
+    state: entitlement.state,
+    plan: entitlement.plan ?? null,
+    canWrite: entitlement.can_write === true,
+    expiresAt: entitlement.expires_at ?? null,
+    iat: nowSec,
+    // Le jeton hors ligne est valide 24 h max (ou moins si l'abonnement expire avant).
+    exp: Math.min(
+      nowSec + 86400,
+      entitlement.expires_at ? Math.floor(new Date(entitlement.expires_at).getTime() / 1000) : nowSec + 3600
+    )
+  };
+
+  const payloadB64 = toBase64Url(JSON.stringify(claims));
+  const signature = await signPayload(payloadB64, signingSecret);
+
+  return new Response(JSON.stringify({
+    entitlement,
+    token: `${payloadB64}.${signature}`
+  }), {
     status: 200,
-    headers: { "Content-Type": "application/json" }
+    headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
   });
 });
