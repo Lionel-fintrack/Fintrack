@@ -1,0 +1,58 @@
+[DEPLOY.md](https://github.com/user-attachments/files/36587637/DEPLOY.md)
+# Guide de déploiement Supabase — FinTrack
+
+Le client web (`assets/app.js` + `assets/cloud.js`) fonctionne dès maintenant **avec ou sans** ces extensions : il bascule automatiquement sur le RPC `fintrack_entitlement()` et la sauvegarde `fintrack_data` tant que les fonctions Edge et la table `fintrack_operations` ne sont pas déployées.
+
+## 1. Base de données (SQL Editor)
+
+1. Vérifier que `fintrack-supabase.sql` a déjà été exécuté sur le projet `cimzdqtwtdzbjqnddtlj`.
+2. Exécuter ensuite `supabase/operations-sync.sql` pour créer :
+   - `public.fintrack_operations` (journal append-only protégé par `public.fintrack_can_write()`)
+   - `public.fintrack_payment_events` (idempotence des webhooks paiement)
+   - `public.fintrack_grant_paid_plan(...)` (RPC réservée à `service_role`)
+
+## 2. Secrets Edge Functions
+
+Dans **Supabase > Project Settings > Edge Functions > Secrets** (ou via CLI) :
+
+```bash
+supabase secrets set ENTITLEMENT_SIGNING_SECRET="<chaîne-aléatoire-32+>"
+supabase secrets set PAYMENT_WEBHOOK_SECRET="<chaîne-aléatoire-32+>"
+```
+
+## 3. Déploiement des Edge Functions
+
+```bash
+supabase link --project-ref cimzdqtwtdzbjqnddtlj
+supabase functions deploy entitlement-token --no-verify-jwt=false
+supabase functions deploy payment-webhook --no-verify-jwt
+```
+
+## 4. Contrat du webhook de paiement (`POST /functions/v1/payment-webhook`)
+
+En-tête obligatoire : `x-fintrack-signature` = HMAC-SHA256 hex du corps JSON brut avec `PAYMENT_WEBHOOK_SECRET`.
+
+```json
+{
+  "event_id": "evt_unique_12345",
+  "provider": "mtn_momo",
+  "user_id": "<uuid-auth-users>",
+  "plan": "monthly",
+  "amount_xaf": 2500,
+  "status": "paid"
+}
+```
+
+Tarifs acceptés :
+- `monthly` : `2500` FCFA (30 jours)
+- `quarterly` : `6500` FCFA (90 jours)
+- `semiannual` : `12000` FCFA (180 jours)
+- `annual` : `22000` FCFA (365 jours)
+
+## 5. Checklist de vérification sur préproduction
+
+1. Compte neuf sans essai : vérifier que `INSERT` dans `fintrack_data` et `fintrack_operations` est refusé (RLS).
+2. Activer l'essai via l'app (`fintrack_start_trial`) : vérifier qu'une ligne apparaît dans `fintrack_subscriptions` avec `expires_at = started_at + 7 days`.
+3. Vérifier que `POST /functions/v1/entitlement-token` retourne `{ entitlement, token }`.
+4. Modifier manuellement `expires_at` dans le passé : vérifier le passage automatique en consultation seule et le refus d'écriture serveur.
+5. Appeler deux fois `payment-webhook` avec le même `event_id` : la 2e réponse doit renvoyer `{"status":"duplicate"}`.
