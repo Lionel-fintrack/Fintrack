@@ -1,0 +1,26 @@
+FINTRACK — ARCHITECTURE & DÉPLOIEMENT
+
+FICHIERS WEB À DÉPLOYER :
+  index.html                  coque HTML allégée (~13 Ko)
+  assets/app.css              styles et thèmes clair/sombre
+  assets/app.js               logique métier, vues et garde de droits
+  assets/cloud.js             authentification Supabase, synchro cloud, jeton signé et file d'opérations
+  assets/i18n.js              traductions FR / EN (incluant les modales)
+  assets/lifecycle.js         rappels, alarmes, déconnexion 15 min (en ligne et hors ligne), modales et démarrage
+  sw.js                       service worker v10 (met en cache tous les modules locaux)
+  supabase-2.45.4.min.js      SDK Supabase 2.45.4 vérifié (voir SHA256.txt)
+  manifest.webmanifest        manifeste PWA
+  icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png, favicon.png : icônes optimisées (~611 Ko au total)
+
+SERVEUR LOCAL / AI STUDIO :
+  package.json, server.js     serveur Express sur le port 3000 (bloque l'accès public à /supabase/, .sql, .md, .txt)
+
+BACKEND SUPABASE (NON SERVI PUBLIQUEMENT) :
+  fintrack-supabase.sql                       schéma principal, RLS et RPC
+  supabase/operations-sync.sql                journal d'opérations & idempotence paiements
+  supabase/functions/entitlement-token/       Edge Function de jeton de droits signé HMAC-SHA256
+  supabase/functions/payment-webhook/         Edge Function webhook paiement idempotent
+  supabase/DEPLOY.md                          guide de déploiement et tests de préproduction
+
+CONTRÔLE D'INTÉGRITÉ DU SDK (sha256) :
+  voir SHA256.txt ; le fichier local supabase-2.45.4.min.js correspond exactement à la somme attendue.
