@@ -1,8 +1,8 @@
-// Edge Function Supabase : FinTrack AI -> Google Gemini (gemini-3.5-flash-lite)
+// Edge Function Supabase : FinTrack Pro AI -> Google Gemini (gemini-3.5-flash-lite)
 // Modes pris en charge :
 //   - quota_status      : lecture seule du quota restant (sans consommer de requête)
 //   - chat              : assistant conversationnel (Modules 1, 2, 3, 5, 6, 7)
-//   - monthly_report    : analyse financière approfondie du bilan mensuel (VTC vs Autres activités)
+//   - monthly_report    : analyse financière approfondie du bilan mensuel (3 blocs : VTC / Autres activités / Global)
 //   - parse_transaction : extraction structurée JSON depuis un texte (Module 4, validation humaine requise)
 //   - scan_receipt      : lecture multimodale d'un reçu / facture / justificatif (Module 9)
 //
@@ -11,9 +11,13 @@
 //   SUPABASE_ANON_KEY
 //   GEMINI_API_KEY      (clé Google Gemini — JAMAIS exposée dans le navigateur)
 //
-// Quotas stricts côté serveur (via supabase/ai-module.sql) :
-//   - Essai gratuit (7 jours) : 10 requêtes AU TOTAL
-//   - Abonnement payant       : 10 requêtes PAR JOUR (UTC)
+// Prend en compte : planning 7 jours + historique daté, déclarations d'inactivité,
+// objectifs dynamiques (hebdo/mensuel), séparation stricte VTC / Autres activités,
+// consommation carburant fiable (intervalles multi-jours), et contexte profil non sensible.
+//
+// Quotas (contrôlés côté serveur via fintrack_ai_consume_quota) :
+//   - Essai gratuit           : 10 requêtes au total
+//   - Abonnement actif        : 10 requêtes / jour
 //   - Expiré / sans droits    : 0 requête
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
@@ -59,18 +63,48 @@ type Entry = {
 };
 
 type PeriodTotals = {
+  vtcPlatformGross: number;
+  vtcPrivateGross: number;
+  vtcOtherRev: number;
+  vtcGross: number;
+  vtcFees: number;
+  vtcExpenses: number;
+  vtcNet: number;
+  vtcRides: number;
+  vtcWorkedDays: number;
+  otherGross: number;
+  otherCost: number;
+  otherNet: number;
+  otherByActivity: Record<string, { revenue: number; cost: number; profit: number; count: number }>;
   grossRevenue: number;
   platformFees: number;
   expenses: number;
   netProfit: number;
   rides: number;
-  vtcGross: number;
-  otherGross: number;
-  otherCost: number;
-  otherNet: number;
   activeDays: number;
   expenseByCategory: Record<string, number>;
-  otherByActivity: Record<string, { revenue: number; cost: number; profit: number }>;
+};
+
+type ScheduleSnap = { effectiveFrom: string; workDays: number[]; wd: number };
+type InactRecord = {
+  reason?: string;
+  detail?: string;
+  restType?: string;
+  replacedDate?: string;
+  status?: string;
+};
+type KmRecord = { s?: number; e?: number; li?: number; pl?: boolean; fu?: string };
+
+const WEEKDAY_NAMES_FR = ["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"];
+const INACT_LABELS_FR: Record<string, string> = {
+  exceptional_rest: "Repos exceptionnel",
+  breakdown: "Véhicule en panne",
+  maintenance: "Entretien ou réparation",
+  personal: "Indisponibilité personnelle",
+  no_clients: "Aucune course / client",
+  other_activity: "Autre activité professionnelle",
+  unrecorded: "Journée travaillée non saisie",
+  other: "Autre raison"
 };
 
 function num(v: unknown): number {
@@ -83,75 +117,421 @@ function sumArr(arr: unknown): number {
   return arr.reduce((a: number, x: unknown) => a + num((x as Record<string, unknown>)?.amt), 0);
 }
 
+function addDaysUtc(dateStr: string, delta: number): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y || 1970, (m || 1) - 1, (d || 1) + delta));
+  return dt.toISOString().slice(0, 10);
+}
+
+function dayOfWeekUtc(dateStr: string): number {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(Date.UTC(y || 1970, (m || 1) - 1, d || 1)).getUTCDay();
+}
+
+function daysBetweenUtc(a: string, b: string): number {
+  const [ay, am, ad] = a.split("-").map(Number);
+  const [by, bm, bd] = b.split("-").map(Number);
+  return Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / 86400000);
+}
+
+function mondayOfUtc(dateStr: string): string {
+  const dow = dayOfWeekUtc(dateStr);
+  return addDaysUtc(dateStr, -((dow + 6) % 7));
+}
+
+function defaultDaysForCount(count: number): number[] {
+  const n = Math.max(1, Math.min(7, Math.round(count) || 6));
+  return [1, 2, 3, 4, 5, 6, 0].slice(0, n);
+}
+
+function sanitizeWorkDays(arr: unknown, fallbackCount: number): number[] {
+  const valid = [1, 2, 3, 4, 5, 6, 0];
+  if (!Array.isArray(arr)) return defaultDaysForCount(fallbackCount);
+  const clean = valid.filter((d) => arr.includes(d));
+  return clean.length ? clean : defaultDaysForCount(fallbackCount);
+}
+
+function getWorkDaysForDate(settings: Record<string, unknown>, dateStr: string): number[] {
+  const fallbackWd = Math.max(1, Math.min(7, num(settings.wd) || 6));
+  const curDays = sanitizeWorkDays(settings.workDays, fallbackWd);
+  const rawHist = Array.isArray(settings.workScheduleHistory) ? settings.workScheduleHistory as ScheduleSnap[] : [];
+  if (!rawHist.length) return curDays;
+  const sorted = rawHist
+    .filter((h) => h && typeof h.effectiveFrom === "string")
+    .slice()
+    .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+  let chosen = sorted[0];
+  for (const h of sorted) {
+    if (h.effectiveFrom <= dateStr) chosen = h;
+    else break;
+  }
+  return sanitizeWorkDays(chosen?.workDays, fallbackWd);
+}
+
 function summarizeEntries(entries: Entry[]): PeriodTotals {
-  let grossRevenue = 0;
-  let platformFees = 0;
-  let expenses = 0;
-  let rides = 0;
-  let vtcGross = 0;
+  let vtcPlatformGross = 0;
+  let vtcPrivateGross = 0;
+  let vtcOtherRev = 0;
+  let vtcFees = 0;
+  let vtcExpenses = 0;
+  let vtcRides = 0;
   let otherGross = 0;
   let otherCost = 0;
-  const days = new Set<string>();
+  const vtcDays = new Set<string>();
+  const allDays = new Set<string>();
   const expenseByCategory: Record<string, number> = {};
-  const otherByActivity: Record<string, { revenue: number; cost: number; profit: number }> = {};
+  const otherByActivity: Record<string, { revenue: number; cost: number; profit: number; count: number }> = {};
 
   for (const e of entries) {
     if (!e || typeof e !== "object") continue;
-    if (typeof e.date === "string" && e.date) days.add(e.date);
+    if (typeof e.date === "string" && e.date) allDays.add(e.date);
 
     if (e.t === "y") {
-      const b = num(e.esp) + num(e.bon);
-      grossRevenue += b;
-      vtcGross += b;
-      platformFees += num(e.cs) + num(e.cp) + num(e.imp);
-      rides += num(e.nc);
+      vtcPlatformGross += num(e.esp) + num(e.bon);
+      vtcFees += num(e.cs) + num(e.cp) + num(e.imp);
+      vtcRides += num(e.nc);
+      if (e.date) vtcDays.add(e.date);
     } else if (e.t === "h") {
-      const b = num(e.pc);
-      grossRevenue += b;
-      vtcGross += b;
-      rides += num(e.nc);
+      vtcPrivateGross += num(e.pc);
+      vtcRides += num(e.nc);
+      if (e.date) vtcDays.add(e.date);
     } else if (e.t === "hp") {
-      const b = num(e.amt);
-      grossRevenue += b;
-      vtcGross += b;
+      vtcPrivateGross += num(e.amt);
+      if (e.date) vtcDays.add(e.date);
     } else if (e.t === "r") {
-      const b = num(e.amt);
-      grossRevenue += b;
-      rides += num(e.nc);
+      vtcOtherRev += num(e.amt);
+      vtcRides += num(e.nc);
+      if (e.date) vtcDays.add(e.date);
     } else if (e.t === "oa") {
-      // Déjà inclus dans grossRevenue/expenses/netProfit (aucun double comptage), ventilé séparément.
+      // Strict : jamais compté dans les courses ni les jours travaillés VTC, mais inclus dans le global sans double comptage.
       const rev = num(e.amt);
       const cst = num(e.cost);
-      grossRevenue += rev;
-      expenses += cst;
       otherGross += rev;
       otherCost += cst;
       const act = String(e.activity || "Autre").slice(0, 40);
-      if (!otherByActivity[act]) otherByActivity[act] = { revenue: 0, cost: 0, profit: 0 };
+      if (!otherByActivity[act]) otherByActivity[act] = { revenue: 0, cost: 0, profit: 0, count: 0 };
       otherByActivity[act].revenue += rev;
       otherByActivity[act].cost += cst;
       otherByActivity[act].profit += rev - cst;
-    } else {
+      otherByActivity[act].count += 1;
+    } else if (e.t === "d") {
       const amt = num(e.amt);
-      expenses += amt;
+      vtcExpenses += amt;
       const cat = String(e.cat || "Autre").slice(0, 40);
       expenseByCategory[cat] = (expenseByCategory[cat] || 0) + amt;
     }
   }
 
+  const vtcGross = vtcPlatformGross + vtcPrivateGross + vtcOtherRev;
+  const vtcNet = vtcGross - vtcFees - vtcExpenses;
+  const otherNet = otherGross - otherCost;
+  const grossRevenue = vtcGross + otherGross;
+  const expenses = vtcExpenses + otherCost;
+
   return {
-    grossRevenue,
-    platformFees,
-    expenses,
-    netProfit: grossRevenue - expenses - platformFees,
-    rides,
+    vtcPlatformGross,
+    vtcPrivateGross,
+    vtcOtherRev,
     vtcGross,
+    vtcFees,
+    vtcExpenses,
+    vtcNet,
+    vtcRides,
+    vtcWorkedDays: vtcDays.size,
     otherGross,
     otherCost,
-    otherNet: otherGross - otherCost,
-    activeDays: days.size,
-    expenseByCategory,
-    otherByActivity
+    otherNet,
+    otherByActivity,
+    grossRevenue,
+    platformFees: vtcFees,
+    expenses,
+    netProfit: vtcNet + otherNet,
+    rides: vtcRides,
+    activeDays: allDays.size,
+    expenseByCategory
+  };
+}
+
+function getScheduleDayType(
+  settings: Record<string, unknown>,
+  inactivity: Record<string, InactRecord>,
+  dateStr: string
+): string {
+  const baseWork = getWorkDaysForDate(settings, dateStr);
+  const isBaseWork = baseWork.includes(dayOfWeekUtc(dateStr));
+  const decl = inactivity[dateStr];
+  if (decl && decl.status === "declared" && decl.reason === "exceptional_rest") {
+    return decl.restType === "replace" ? "exceptional_replace" : "exceptional_extra";
+  }
+  if (!isBaseWork) {
+    const ws = mondayOfUtc(dateStr);
+    for (let i = 0; i < 7; i++) {
+      const d = addDaysUtc(ws, i);
+      const od = inactivity[d];
+      if (od && od.status === "declared" && od.reason === "exceptional_rest" && od.restType === "replace" && od.replacedDate === dateStr) {
+        return "work_swapped";
+      }
+    }
+    return "regular_rest";
+  }
+  return "scheduled_work";
+}
+
+function analyzePeriodGoal(
+  settings: Record<string, unknown>,
+  inactivity: Record<string, InactRecord>,
+  allEntries: Entry[],
+  kmMap: Record<string, KmRecord>,
+  start: string,
+  end: string,
+  today: string,
+  period: "week" | "month"
+) {
+  const wd = Math.max(1, Math.min(7, sanitizeWorkDays(settings.workDays, num(settings.wd) || 6).length));
+  const ga = Math.max(0, num(settings.ga) || num(settings.goal));
+  const gm = String(settings.gm || "day");
+  const weeklyRef = gm === "day" ? ga * wd : gm === "week" ? ga : ga * 12 / 52;
+  const monthlyRef = gm === "month" ? ga : weeklyRef * 52 / 12;
+  const referenceTarget = Math.round(period === "month" ? monthlyRef : weeklyRef);
+
+  const pEntries = allEntries.filter((e) => typeof e.date === "string" && e.date >= start && e.date <= end);
+  const totals = summarizeEntries(pEntries);
+
+  const hasVtc = (d: string) => {
+    if (allEntries.some((e) => e && e.date === d && (e.t === "y" || e.t === "h" || e.t === "hp" || e.t === "r"))) return true;
+    const kr = kmMap[d];
+    return !!(kr && num(kr.e) > 0 && num(kr.s) > 0 && num(kr.e) > num(kr.s));
+  };
+
+  let firstDate: string | null = null;
+  for (const e of allEntries) {
+    if (e && typeof e.date === "string" && e.date && (!firstDate || e.date < firstDate)) firstDate = e.date;
+  }
+
+  let scheduledWorkDays = 0;
+  let elapsedWorkDays = 0;
+  let remainingWorkDays = 0;
+  let regularRestDays = 0;
+  let extraInactiveDays = 0;
+  const pendingDates: string[] = [];
+  const declaredList: Array<{ date: string; reason: string; restType?: string; detail?: string }> = [];
+
+  let cur = start;
+  let guard = 0;
+  while (cur <= end && guard < 40) {
+    guard++;
+    const dtype = getScheduleDayType(settings, inactivity, cur);
+    const worked = hasVtc(cur);
+    const decl = inactivity[cur] && inactivity[cur].status === "declared" ? inactivity[cur] : null;
+    const beforeFirst = firstDate ? cur < firstDate : cur < today;
+
+    if (dtype === "scheduled_work" || dtype === "work_swapped") {
+      scheduledWorkDays++;
+      if (cur < today) elapsedWorkDays++;
+      else if (cur === today && decl) elapsedWorkDays++;
+      else remainingWorkDays++;
+
+      if (cur <= today && !worked && !beforeFirst) {
+        if (decl) {
+          extraInactiveDays++;
+          declaredList.push({
+            date: cur,
+            reason: INACT_LABELS_FR[String(decl.reason || "other")] || String(decl.reason || "Autre"),
+            detail: decl.detail ? String(decl.detail).slice(0, 120) : undefined
+          });
+        } else {
+          pendingDates.push(cur);
+        }
+      }
+    } else if (dtype === "exceptional_replace") {
+      if (decl) {
+        declaredList.push({
+          date: cur,
+          reason: INACT_LABELS_FR.exceptional_rest,
+          restType: "replace",
+          detail: decl.detail ? String(decl.detail).slice(0, 120) : undefined
+        });
+      }
+    } else if (dtype === "exceptional_extra") {
+      scheduledWorkDays++;
+      elapsedWorkDays++;
+      extraInactiveDays++;
+      if (decl) {
+        declaredList.push({
+          date: cur,
+          reason: INACT_LABELS_FR.exceptional_rest,
+          restType: "extra",
+          detail: decl.detail ? String(decl.detail).slice(0, 120) : undefined
+        });
+      }
+    } else if (dtype === "regular_rest" && !worked) {
+      regularRestDays++;
+    }
+    cur = addDaysUtc(cur, 1);
+  }
+
+  const realized = totals.netProfit;
+  const remainingAmount = Math.max(0, referenceTarget - realized);
+  const achieved = referenceTarget > 0 && realized >= referenceTarget;
+  const surplus = referenceTarget > 0 && realized > referenceTarget ? realized - referenceTarget : 0;
+  const progressPct = referenceTarget > 0 ? Math.round((Math.max(0, realized) / referenceTarget) * 100) : 0;
+  const baseDailyTarget = scheduledWorkDays > 0 ? Math.round(referenceTarget / scheduledWorkDays) : 0;
+  const adjustedDailyTarget = achieved ? 0 : remainingWorkDays > 0 ? Math.round(remainingAmount / remainingWorkDays) : null;
+  const periodStatus = end < today ? "complete" : "ongoing";
+  const situation = progressPct >= 100 ? "A" : progressPct >= 60 ? "B" : "C";
+
+  return {
+    period,
+    start,
+    end,
+    periodStatus,
+    referenceTarget,
+    realizedGlobalNet: realized,
+    vtcNet: totals.vtcNet,
+    otherActivitiesNet: totals.otherNet,
+    remainingAmount,
+    achieved,
+    surplus,
+    progressPct,
+    situation,
+    scheduledWorkDays,
+    elapsedWorkDays,
+    remainingWorkDays,
+    vtcWorkedDays: totals.vtcWorkedDays,
+    regularRestDays,
+    extraInactiveDays,
+    baseDailyTarget,
+    adjustedDailyTarget,
+    pendingUnconfirmedDates: pendingDates.slice(0, 14),
+    declaredInactivity: declaredList.slice(0, 14)
+  };
+}
+
+function analyzeFuelIntervals(
+  settings: Record<string, unknown>,
+  allEntries: Entry[],
+  kmMap: Record<string, KmRecord>,
+  start: string,
+  end: string
+) {
+  const fcRaw = (settings.fuelConfig && typeof settings.fuelConfig === "object")
+    ? settings.fuelConfig as Record<string, unknown>
+    : {};
+  const targetL100 = num(fcRaw.targetL100) > 0 && num(fcRaw.targetL100) <= 40 ? num(fcRaw.targetL100) : 0;
+  const minReliableKm = num(fcRaw.minReliableKm) >= 10 ? Math.round(num(fcRaw.minReliableKm)) : 100;
+  const tolerancePct = num(fcRaw.tolerancePct) >= 0 && num(fcRaw.tolerancePct) <= 50 ? num(fcRaw.tolerancePct) : 5;
+
+  const dates = Object.keys(kmMap).filter((d) => d >= start && d <= end).sort();
+  let lastReading: { date: string; value: number } | null = null;
+  let totalKm = 0;
+  let fuelKm = 0;
+  let totalLiters = 0;
+  let totalCost = 0;
+  let anomalyCount = 0;
+  const multiDayIntervals: Array<{ startDate: string; endDate: string; distKm: number; missingDaysCount: number }> = [];
+  const reliable: Array<{ dist: number; liters: number; l100: number }> = [];
+
+  const sumFuel = (a: string, b: string, price: number) => {
+    let cost = 0;
+    let liters = 0;
+    for (const e of allEntries) {
+      if (e && e.t === "d" && e.cat === "Carburant" && typeof e.date === "string" && e.date >= a && e.date <= b) {
+        cost += num(e.amt);
+      }
+    }
+    for (const kd of Object.keys(kmMap)) {
+      if (kd >= a && kd <= b && num(kmMap[kd]?.li) > 0) liters += num(kmMap[kd]?.li);
+    }
+    if (liters === 0 && cost > 0 && price > 0) liters = cost / price;
+    else if (cost === 0 && liters > 0 && price > 0) cost = liters * price;
+    return { cost, liters };
+  };
+
+  for (const d of dates) {
+    const rec = kmMap[d] || {};
+    const sVal = num(rec.s) > 0 ? num(rec.s) : 0;
+    const eVal = num(rec.e) > 0 ? num(rec.e) : 0;
+    const fu = rec.fu || String(settings.fu || "d");
+    const price = num(fu === "e" ? settings.pe : settings.pd);
+
+    if (sVal > 0 && eVal > 0) {
+      if (eVal <= sVal) {
+        anomalyCount++;
+      } else {
+        const dist = eVal - sVal;
+        const fi = sumFuel(d, d, price);
+        totalKm += dist;
+        totalCost += fi.cost;
+        if (fi.liters > 0) {
+          fuelKm += dist;
+          totalLiters += fi.liters;
+          const l100 = (fi.liters / dist) * 100;
+          if (dist >= minReliableKm && l100 > 1 && l100 < 40) reliable.push({ dist, liters: fi.liters, l100 });
+        }
+        lastReading = { date: d, value: eVal };
+      }
+      continue;
+    }
+
+    const pt = eVal > 0 ? eVal : sVal;
+    if (pt > 0) {
+      if (lastReading) {
+        if (pt <= lastReading.value) {
+          anomalyCount++;
+        } else {
+          const dist = pt - lastReading.value;
+          const span = daysBetweenUtc(lastReading.date, d);
+          const fi = sumFuel(addDaysUtc(lastReading.date, 1), d, price);
+          totalKm += dist;
+          totalCost += fi.cost;
+          if (span > 1) {
+            multiDayIntervals.push({ startDate: lastReading.date, endDate: d, distKm: dist, missingDaysCount: Math.max(0, span - 1) });
+          }
+          if (fi.liters > 0) {
+            fuelKm += dist;
+            totalLiters += fi.liters;
+            const l100 = (fi.liters / dist) * 100;
+            if (dist >= minReliableKm && l100 > 1 && l100 < 40) reliable.push({ dist, liters: fi.liters, l100 });
+          }
+        }
+      }
+      lastReading = { date: d, value: pt };
+    }
+  }
+
+  const avgL100 = fuelKm > 0 && totalLiters > 0 ? Math.round((totalLiters / fuelKm) * 1000) / 10 : null;
+  let thresholdL100: number | null = null;
+  if (targetL100 > 0) thresholdL100 = targetL100;
+  else if (reliable.length >= 2) {
+    const rL = reliable.reduce((a, x) => a + x.liters, 0);
+    const rD = reliable.reduce((a, x) => a + x.dist, 0);
+    if (rD > 0) thresholdL100 = Math.round((rL / rD) * 1000) / 10;
+  }
+  const upperBound = thresholdL100 !== null ? thresholdL100 * (1 + tolerancePct / 100) : null;
+  let streak = 0;
+  if (upperBound !== null) {
+    for (let i = reliable.length - 1; i >= 0; i--) {
+      if (reliable[i].l100 > upperBound) streak++;
+      else break;
+    }
+  }
+  const status = reliable.length === 0 || upperBound === null
+    ? "insufficient"
+    : streak >= 3 ? "strong_alert" : streak >= 2 ? "alert" : streak >= 1 ? "vigilance" : "ok";
+
+  return {
+    totalKm,
+    totalLiters: Math.round(totalLiters * 10) / 10,
+    totalCost,
+    avgL100,
+    thresholdL100,
+    tolerancePct,
+    minReliableKm,
+    reliableIntervalsCount: reliable.length,
+    consecutiveExceedances: streak,
+    status,
+    excludedAnomaliesCount: anomalyCount,
+    multiDayIntervals: multiDayIntervals.slice(-10)
   };
 }
 
@@ -180,9 +560,19 @@ function detectAnomalies(entries: Entry[]) {
   };
 }
 
-function buildCompactContext(payload: Record<string, unknown>, targetYm?: string) {
+function buildCompactContext(
+  payload: Record<string, unknown>,
+  targetYm?: string,
+  userMeta?: Record<string, unknown>
+) {
   const settings = (payload.settings && typeof payload.settings === "object")
     ? payload.settings as Record<string, unknown>
+    : {};
+  const inactivity = (payload.inactivity && typeof payload.inactivity === "object" && !Array.isArray(payload.inactivity))
+    ? payload.inactivity as Record<string, InactRecord>
+    : {};
+  const kmMap = (payload.km && typeof payload.km === "object" && !Array.isArray(payload.km))
+    ? payload.km as Record<string, KmRecord>
     : {};
   const currency = String(settings.currency || "FCFA").slice(0, 12);
   const allEntries = Array.isArray(payload.entries) ? payload.entries as Entry[] : [];
@@ -193,29 +583,34 @@ function buildCompactContext(payload: Record<string, unknown>, targetYm?: string
 
   const [yNum, mNum] = curYm.split("-").map(Number);
   const daysInMonth = new Date(Date.UTC(yNum, mNum, 0)).getUTCDate();
+  const monthStart = `${curYm}-01`;
+  const monthEnd = `${curYm}-${String(daysInMonth).padStart(2, "0")}`;
   const elapsedDays = curYm === today.slice(0, 7) ? Math.max(1, now.getUTCDate()) : daysInMonth;
 
   const prevDate = new Date(Date.UTC(yNum, mNum - 2, 1));
   const prevYm = prevDate.toISOString().slice(0, 7);
 
-  const weekStartDate = new Date(now);
-  const dow = (weekStartDate.getUTCDay() + 6) % 7;
-  weekStartDate.setUTCDate(weekStartDate.getUTCDate() - dow);
-  const weekStart = weekStartDate.toISOString().slice(0, 10);
+  const weekStart = mondayOfUtc(today);
+  const weekEnd = addDaysUtc(weekStart, 6);
 
   const todayEntries = allEntries.filter((e) => e.date === today);
-  const weekEntries = allEntries.filter((e) => typeof e.date === "string" && e.date >= weekStart && e.date <= today);
+  const weekEntries = allEntries.filter((e) => typeof e.date === "string" && e.date >= weekStart && e.date <= weekEnd);
   const monthEntries = allEntries.filter((e) => typeof e.date === "string" && e.date.slice(0, 7) === curYm);
   const prevMonthEntries = allEntries.filter((e) => typeof e.date === "string" && e.date.slice(0, 7) === prevYm);
 
   const thisMonth = summarizeEntries(monthEntries);
   const prevMonth = summarizeEntries(prevMonthEntries);
 
+  const curWorkDays = sanitizeWorkDays(settings.workDays, num(settings.wd) || 6);
+  const weekDynamicGoal = analyzePeriodGoal(settings, inactivity, allEntries, kmMap, weekStart, weekEnd, today, "week");
+  const monthDynamicGoal = analyzePeriodGoal(settings, inactivity, allEntries, kmMap, monthStart, monthEnd, today, "month");
+  const fuelReliabilityThisMonth = analyzeFuelIntervals(settings, allEntries, kmMap, monthStart, monthEnd);
+
   // Projections linéaires simples (avec hypothèse explicite)
   const projectedMonthExpenses = Math.round((thisMonth.expenses / elapsedDays) * daysInMonth);
   const projectedMonthNet = Math.round((thisMonth.netProfit / elapsedDays) * daysInMonth);
 
-  // Soldes exacts FinTrack (miroir de index.html : dt, ep, sf, fi, rb, fx, vehicle)
+  // Soldes exacts FinTrack Pro (dt, ep, sf, fi, rb, fx, vehicle)
   const dt = Array.isArray(payload.dt) ? payload.dt as Record<string, unknown>[] : [];
   const totalDebtRemaining = dt.reduce((acc, d) => acc + (d && !d.paid ? Math.max(0, num(d.amt)) : 0), 0);
 
@@ -240,18 +635,39 @@ function buildCompactContext(payload: Record<string, unknown>, targetYm?: string
   const monthVehicle = vehicleLog.filter((v) => typeof v?.date === "string" && (v.date as string).slice(0, 7) === curYm);
   const monthVehicleCost = monthVehicle.reduce((a, v) => a + num(v.total), 0);
 
+  // Contexte profil STRICTEMENT non sensible (jamais d'e-mail, téléphone, PIN ou photo avatar)
+  const um = userMeta || {};
+  const profileContext = {
+    city: um.city ? String(um.city).slice(0, 60) : undefined,
+    country: um.country ? String(um.country).slice(0, 60) : undefined,
+    activityType: um.activity_type ? String(um.activity_type).slice(0, 40) : undefined,
+    platforms: Array.isArray(um.platforms) ? um.platforms.slice(0, 8).map((p) => String(p).slice(0, 30)) : undefined
+  };
+
   return {
+    appName: "FinTrack Pro",
     currency,
     referenceDate: today,
     month: curYm,
     previousMonth: prevYm,
     daysInMonth,
     elapsedDays,
+    profileContext,
+    workSchedule: {
+      workingDaysPerWeek: curWorkDays.length,
+      workingDayNames: curWorkDays.map((d) => WEEKDAY_NAMES_FR[d]),
+      restDayNames: [1, 2, 3, 4, 5, 6, 0].filter((d) => !curWorkDays.includes(d)).map((d) => WEEKDAY_NAMES_FR[d])
+    },
     dailyGoal: num(settings.goal),
     today: summarizeEntries(todayEntries),
     thisWeek: summarizeEntries(weekEntries),
     thisMonth,
     previousMonthSummary: prevMonth,
+    dynamicGoals: {
+      week: weekDynamicGoal,
+      month: monthDynamicGoal
+    },
+    fuelReliabilityThisMonth,
     linearForecast: {
       projectedMonthExpenses,
       projectedMonthNet,
@@ -284,24 +700,30 @@ function buildSystemInstruction(lang: "fr" | "en", mode: string): string {
   }
   if (isEn) {
     return [
-      "You are FinTrack AI, a concise, accurate, pedagogical financial assistant inside FinTrack (profitability tracker for VTC drivers and professionals).",
+      "You are FinTrack Pro AI, a concise, accurate, pedagogical financial assistant inside FinTrack Pro (profitability tracker for VTC drivers and multi-activity professionals).",
       "Always answer in clear English using the exact currency provided in the financial summary.",
-      "CRITICAL ACCOUNTING RULE: 'Other activities' (otherGross, otherCost, otherNet) are ALREADY INCLUDED in grossRevenue, expenses, and netProfit. Never double-count them.",
+      "CRITICAL ACCOUNTING RULE: Present 3 distinct blocks when summarizing periods — 1) VTC / Transport activity (vtcNet, vtcRides, vtcWorkedDays), 2) Other activities (otherGross, otherCost, otherNet — NEVER added to VTC rides or VTC worked days), 3) Global financial result (netProfit = vtcNet + otherNet). Never double-count.",
+      "GOALS & SCHEDULE: Use dynamicGoals.week and dynamicGoals.month (adjustedDailyTarget, remainingWorkDays, surplus, periodStatus provisional vs final, situation A/B/C). Respect declared inactivity reasons and NEVER invent a reason for pendingUnconfirmedDates.",
+      "FUEL RELIABILITY: Use fuelReliabilityThisMonth. If status='insufficient', stay in monitoring mode without false alarms. Never invent daily splits for multiDayIntervals or zero km for missing days. Only give real-data-based advice.",
       "Never invent numbers missing from the summary. Explicitly mention hypotheses/uncertainties for any forecast.",
-      "Never pretend you saved a transaction automatically; remind the user to confirm in FinTrack.",
+      "Never pretend you saved a transaction automatically; remind the user to confirm in FinTrack Pro.",
+      "Tailor advice gently using profileContext (city, country, activityType, platforms) when provided.",
       mode === "monthly_report"
-        ? "Produce a structured deep monthly review with clear headings: 1) Key figures & net profit trend vs previous month, 2) VTC vs Other activities breakdown, 3) Main expense categories & anomalies, 4) Forecast & savings capacity, 5) Concrete recommendations for next month."
+        ? "Produce a structured deep monthly review with clear headings: 1) Key figures & VTC vs Other activities vs Global result, 2) Work schedule, declared inactivity & dynamic goals, 3) Expenses, anomalies & fuel reliability, 4) Forecast & savings capacity, 5) Constructive recommendations for next month."
         : "Keep responses concise, actionable, and readable on a smartphone."
     ].join(" ");
   }
   return [
-    "Tu es FinTrack AI, un assistant financier concis, précis et pédagogue intégré à FinTrack (suivi de rentabilité pour chauffeurs VTC et professionnels).",
+    "Tu es FinTrack Pro AI, un assistant financier concis, précis et pédagogue intégré à FinTrack Pro (suivi de rentabilité pour chauffeurs VTC et professionnels multi-activités).",
     "Réponds toujours en français clair avec la devise exacte du résumé financier.",
-    "RÈGLE COMPTABLE CRITIQUE : les « Autres activités » (otherGross, otherCost, otherNet) sont DÉJÀ INCLUSES dans grossRevenue, expenses et netProfit. Ne les additionne jamais une deuxième fois.",
+    "RÈGLE COMPTABLE CRITIQUE : distingue toujours les 3 blocs — 1) Activité VTC (vtcNet, vtcRides, vtcWorkedDays), 2) Autres activités (otherGross, otherCost, otherNet — jamais comptées dans les courses ni les jours travaillés VTC), 3) Résultat financier global (netProfit = vtcNet + otherNet). Aucun double comptage.",
+    "OBJECTIFS & PLANNING : utilise dynamicGoals.week et dynamicGoals.month (adjustedDailyTarget, remainingWorkDays, surplus, periodStatus provisoire vs complet, situation A/B/C). Respecte les motifs d’inactivité déclarés et n’invente JAMAIS de raison pour pendingUnconfirmedDates.",
+    "CARBURANT FIABLE : utilise fuelReliabilityThisMonth. Si status='insufficient', reste en mode surveillance sans alerte injustifiée. N’invente jamais de répartition quotidienne sur multiDayIntervals ni de 0 km pour les jours sans relevé. Conseils basés uniquement sur les données réelles.",
     "N’invente jamais un chiffre absent des données fournies. Précise toujours les hypothèses et incertitudes pour toute prévision.",
-    "Ne prétends jamais avoir enregistré une opération automatiquement : rappelle à l’utilisateur de valider dans FinTrack.",
+    "Ne prétends jamais avoir enregistré une opération automatiquement : rappelle à l’utilisateur de valider dans FinTrack Pro.",
+    "Adapte tes conseils au profileContext (ville, pays, activité, plateformes) lorsqu’il est renseigné.",
     mode === "monthly_report"
-      ? "Produis une analyse financière mensuelle approfondie structurée : 1) Chiffres clés et évolution vs mois précédent, 2) Répartition VTC vs Autres activités, 3) Principaux postes de coûts et anomalies, 4) Prévisions et capacité d’épargne, 5) Recommandations concrètes pour le mois suivant."
+      ? "Produis une analyse financière mensuelle approfondie structurée : 1) Chiffres clés (VTC / Autres activités / Global sans double comptage), 2) Planning, inactivité déclarée et objectifs dynamiques, 3) Dépenses, anomalies et fiabilité carburant, 4) Prévisions et capacité d’épargne, 5) Recommandations constructives pour le mois suivant."
       : "Fais des réponses courtes, pratiques et lisibles sur smartphone."
   ].join(" ");
 }
@@ -490,9 +912,12 @@ Deno.serve(async (req) => {
         store: false
       };
     } else {
-      const summary = buildCompactContext(payload, targetYm);
+      const userMeta = (userData.user.user_metadata && typeof userData.user.user_metadata === "object")
+        ? userData.user.user_metadata as Record<string, unknown>
+        : {};
+      const summary = buildCompactContext(payload, targetYm, userMeta);
       const userPrompt = mode === "monthly_report"
-        ? `${lang === "en" ? "Analyze this monthly FinTrack summary:" : "Analyse ce bilan mensuel FinTrack :"}\n${JSON.stringify(summary)}`
+        ? `${lang === "en" ? "Analyze this monthly FinTrack Pro summary:" : "Analyse ce bilan mensuel FinTrack Pro :"}\n${JSON.stringify(summary)}`
         : `${lang === "en" ? "Financial summary (JSON):" : "Résumé financier (JSON) :"}\n${JSON.stringify(summary)}\n\n${lang === "en" ? "User question:" : "Question de l'utilisateur :"}\n${message}`;
 
       reqBody = {
