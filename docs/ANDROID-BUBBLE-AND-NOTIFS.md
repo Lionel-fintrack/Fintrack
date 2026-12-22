@@ -1,4 +1,3 @@
-[ANDROID-BUBBLE-AND-NOTIFS.md](https://github.com/user-attachments/files/36650703/ANDROID-BUBBLE-AND-NOTIFS.md)
 # FinTrack — Notifications, Audio, Déduplication & Bulle Flottante Android
 
 ## 1. Architecture centralisée mise en place
