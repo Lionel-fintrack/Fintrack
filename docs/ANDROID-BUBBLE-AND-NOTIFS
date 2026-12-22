@@ -1,98 +1,105 @@
-# FinTrack — Notifications, Audio, Déduplication & Bulle Flottante Android
+# FinTrack Pro — Guide complet Android natif (Notifications, Vibration, Contacts, Bulle & Retour)
 
-## 1. Architecture centralisée mise en place
-
-| Composant | Rôle |
-|---|---|
-| `fintrack-notifs.js` (`window.FinTrackNotifs`) | Gestionnaire unique : préférences (4 modes), catalogue audio (3 catégories), vibration, déduplication `eventId`, routage sécurisé post-login, pont Android natif (`window.FinTrackAndroidBridge`). |
-| `fintrack-notifs.css` | Styles intégrés au thème clair/sombre FinTrack. |
-| `sw.js` (`fintrack-v15`) | Coordination Web Push ↔ onglets ouverts, déduplication Cache API (TTL 24 h) sur `eventId`, clic notification avec destination (`notif_target`, `notif_id`). |
-| `audio/` | Emplacements prêts à recevoir `notification.mp3`, `reminder.mp3`, `important-alert.mp3` (AUCUN fichier fictif généré). |
+> Ce document décrit exactement le contrat attendu par le pont JavaScript **`window.FinTrackAndroidBridge`** (défini dans `fintrack-notifs.js`, version `fintrack-v29`) afin que votre application Android native (`com.projectachievement.fintrackpro`) demande une seule fois les autorisations nécessaires et fonctionne sans aucune erreur.
 
 ---
 
-## 2. Les 4 modes unifiés (`Paramètres → Notifications`)
+## 1. Permissions `AndroidManifest.xml` requises
 
-1. **`sound_vibrate`** — Son et vibration
-2. **`vibrate`** — Vibration uniquement
-3. **`sound`** — Son uniquement
-4. **`silent`** — Silence (ni son ni vibration)
+Ajoutez ces permissions dans `android/app/src/main/AndroidManifest.xml` :
 
-Les anciens drapeaux `S.settings.notifSilent` et `S.settings.notifVibrate` restent automatiquement synchronisés pour préserver la compatibilité ascendante avec les sauvegardes et le module Rappels/Alarmes.
-Les préférences sont conservées immédiatement dans `localStorage` (`<KEY>_notif_prefs_v1`) **et** dans `S.settings` (si droits d'écriture actifs).
-
----
-
-## 3. Limites techniques honnêtes (PWA vs Android natif vs iOS)
-
-| Scénario | Son MP3 personnalisé | Vibration | Garantie de réception |
-|---|---|---|---|
-| **App ouverte (Android/Desktop)** | Oui (après 1re interaction utilisateur) | Oui sur Android (non supporté sur iOS Safari) | Oui |
-| **App en arrière-plan (PWA Web Push)** | **Non** : le navigateur utilise la sonnerie du canal système Chrome/OS | Selon réglage système | Moyenne (dépend de l'optimisation batterie & serveur Push) |
-| **App fermée (PWA seule)** | **Non** | Selon canal système | Non garantie sans serveur Web Push + VAPID |
-| **App fermée / hors ligne (couche Android native)** | **Oui** via `NotificationChannel` dédiés + fichiers dans `res/raw/` | **Oui** | Élevée (avec `SCHEDULE_EXACT_ALARM` / `WorkManager`) |
-| **Bulle flottante au-dessus d'autres apps** | **Impossible en PWA seule** | — | Uniquement via couche Android native (`SYSTEM_ALERT_WINDOW`) |
-
----
-
-## 4. Couche Android native complémentaire (spécification Bulle flottante FinTrack)
-
-Sans reconstruire FinTrack, encapsuler la PWA existante dans **Capacitor Android** avec deux plugins natifs légers :
-1. **`FinTrackAlarm`** (déjà prévu dans `index.html`, lignes 1989–2045) : vraies alarmes locales hors ligne + canaux audio `res/raw/notification.mp3`, `res/raw/reminder.mp3`, `res/raw/important_alert.mp3`.
-2. **`FinTrackBubble`** (nouveau plugin Kotlin à implémenter lors de la phase native) :
-
-### Permissions `AndroidManifest.xml` requises
 ```xml
+<!-- Notifications & alarmes exactes hors ligne -->
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 <uses-permission android:name="android.permission.VIBRATE" />
 <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+<!-- Bulle flottante ronde au-dessus des autres applications -->
 <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+<!-- Import depuis le répertoire téléphonique (Contacts) -->
+<uses-permission android:name="android.permission.READ_CONTACTS" />
 ```
 
-### Fichiers Kotlin à créer dans le projet Android natif
-- `FinTrackBubblePlugin.kt` — expose au JS :
-  - `configure({ enabled, notificationsEnabled, mode })`
-  - `requestOverlayPermission()` → ouvre `Settings.ACTION_MANAGE_OVERLAY_PERMISSION`
-  - `showBubble({ eventId, category, action, unreadCount })`
-  - `hideBubble()`
-- `FinTrackBubbleService.kt` — service au premier plan avec `WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY` :
-  - Petite bulle déplaçable (touch/drag), pastille de compteur non lue, fermeture rapide (glisser vers `×`).
-  - **Confidentialité stricte** : n'affiche **aucun montant ni donnée financière** sur la bulle ni sur l'écran de verrouillage (`VISIBILITY_PRIVATE`).
-  - Au tap sur la bulle : ouvre l'activité principale avec `action` et `eventId` et appelle `window.FinTrackAndroidBridge.openNotification(action, eventId)`.
+---
 
-### Sécurité & déconnexion automatique 15 minutes
-- L'ouverture de la bulle **ne prolonge jamais** la minuterie d'inactivité et ne contourne jamais `#authGate`.
-- Si la session a expiré (> 15 min) : la destination est conservée temporairement dans `sessionStorage` (`ft_pending_notif_dest_v1`), l'utilisateur voit l'écran de connexion, puis est redirigé automatiquement vers la notification après authentification réussie.
+## 2. Contrat exact des 3 plugins Capacitor à enregistrer
+
+Dans `MainActivity.kt`, enregistrez vos 3 plugins natifs :
+
+```kotlin
+override fun onCreate(savedInstanceState: Bundle?) {
+    registerPlugin(FinTrackAlarmPlugin::class.java)
+    registerPlugin(FinTrackBubblePlugin::class.java)
+    registerPlugin(FinTrackContactsPlugin::class.java)
+    super.onCreate(savedInstanceState)
+}
+```
+
+### A. Plugin `FinTrackAlarm` (notifications, alarmes locales, vibration)
+Méthodes appelées par FinTrack Pro :
+- `configure({ notificationsEnabled, mode, sounds })` — enregistre le mode (`sound_vibrate`, `vibrate`, `sound`, `silent`).
+- `checkPermissions()` → `{ notifications: "granted"|"denied"|"prompt", exactAlarm: Boolean }`
+- `requestPermissions()` → demande `POST_NOTIFICATIONS` (Android 13+) et ouvre les réglages `ACTION_REQUEST_SCHEDULE_EXACT_ALARM` si nécessaire.
+- `vibrate({ pattern: IntArray, category: String })` → appelle `Vibrator` / `VibratorManager` avec `VibrationEffect.createWaveform(pattern, -1)`.
+- `schedule({ id, title, body, at, category })` / `cancel({ id })` — alarmes système hors ligne avec canaux audio `res/raw/notification.mp3`, `res/raw/reminder.mp3`, `res/raw/important_alert.mp3`.
+
+### B. Plugin `FinTrackBubble` (bulle flottante ronde en arrière-plan)
+Méthodes appelées par FinTrack Pro :
+- `configure({ enabled, notificationsEnabled, mode })`
+- `checkOverlayPermission()` → `{ granted: Settings.canDrawOverlays(context) }` *(utilisé par l’écran Réglages pour afficher le vrai statut au lieu d’afficher « autorisation requise »)*
+- `requestOverlayPermission()` → ouvre `Settings.ACTION_MANAGE_OVERLAY_PERMISSION` pour `package:$packageName`, puis renvoie `{ granted: Boolean }`.
+- `showBubble({ eventId, category, action, unreadCount })` — appelée **uniquement lorsque l’application est en arrière-plan** (`!visible`) ; affiche une petite bulle ronde déplaçable avec compteur (zéro montant confidentiel).
+- `hideBubble()`
+- Au tap sur la bulle : ramène `MainActivity` au premier plan et exécute :
+  ```kotlin
+  bridge.eval("window.FinTrackAndroidBridge.openNotification('notif_center', '${eventId}')", null)
+  ```
+  *(La sécurité 15 min / verrouillage PIN reste strictement respectée.)*
+
+### C. Plugin `FinTrackContacts` (répertoire téléphonique)
+Méthodes appelées par FinTrack Pro (`pickCt()` dans `index.html`) :
+- `checkPermission()` → `{ granted: Boolean }` (`READ_CONTACTS`).
+- `requestPermission()` → demande `READ_CONTACTS` et renvoie `{ granted: Boolean }`.
+- `pickContacts({ multiple: true })` → ouvre `Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)` (aucune permission lourde si vous utilisez le sélecteur système !), et renvoie :
+  ```json
+  { "contacts": [{ "name": "Jean Dupont", "tel": "+237690000000" }] }
+  ```
 
 ---
 
-## 5. Configuration Supabase restante (pour Web Push hors application)
+## 3. Flux d’autorisations recommandé au 1er lancement
 
-1. Générer une paire de clés **VAPID** (`npx web-push generate-vapid-keys`).
-2. Créer une table `public.fintrack_push_subscriptions` (RLS strict propriétaire) pour stocker les abonnements `PushManager`.
-3. Ajouter une Edge Function Supabase d'envoi Web Push envoyant systématiquement un **`eventId` unique** dans le payload JSON :
-   ```json
-   {
-     "eventId": "debt-12-overdue-2026-12-19",
-     "type": "debt",
-     "category": "important",
-     "title": "Dette en retard",
-     "body": "Échéance à vérifier dans FinTrack.",
-     "action": "debt"
-   }
-   ```
-   *(Le Service Worker `sw.js` et `fintrack-notifs.js` utilisent cet `eventId` pour empêcher tout doublon.)*
+Côté Android natif, à la première ouverture après installation :
+1. Demander `POST_NOTIFICATIONS` (Android 13+).
+2. Vérifier `canScheduleExactAlarms()` pour les rappels hors ligne.
+3. Ne demander `SYSTEM_ALERT_WINDOW` (bulle flottante) et `READ_CONTACTS` qu’au moment où l’utilisateur active la bulle ou clique sur *« Choisir dans mon répertoire »* (bonne pratique Google Play, évite les refus).
+4. Depuis le web, `window.FinTrackAndroidBridge.checkPermissions()` et `requestAllPermissions()` sont prêts à orchestrer ces appels.
 
 ---
 
-## 6. Plan de tests sur appareil Android réel
+## 4. Bouton retour matériel Android (`@capacitor/app`)
 
-- [ ] Tester les 4 modes (`Son et vibration`, `Vibration uniquement`, `Son uniquement`, `Silence`) après fermeture et réouverture de l'app.
-- [ ] Vérifier les 3 catégories (`Ordinaires`, `Rappels`, `Alertes importantes`) et l'aperçu audio **après dépôt des 3 fichiers MP3 officiels**.
-- [ ] Vérifier qu'un même événement (alerte locale + rappel + Push contenant le même `eventId`) ne génère qu'une seule notification visible et un seul déclenchement sonore/vibratoire.
-- [ ] Tester app ouverte, en arrière-plan, fermée et en mode hors ligne.
-- [ ] Tester la déconnexion automatique après 15 min → clic sur notification/bulle → écran de connexion affiché → redirection automatique vers la bonne notification après reconnexion.
-- [ ] Tester l'autorisation `SYSTEM_ALERT_WINDOW`, le déplacement et la fermeture de la bulle flottante sur un vrai appareil Android (une fois le wrapper Capacitor compilé).
+Le web enregistre automatiquement :
+```js
+Capacitor.Plugins.App.addListener("backButton", () => ftHandleAndroidBack());
+```
+Comportement exact :
+1. Ferme d’abord les modales / recherche / panneau de notifications.
+2. Remonte d’un cran dans la rubrique (*Réglages › Notifications* → *Réglages*, *Vidange et entretien › Pneus › Pneu AG* → *Pneus* → *Vidange et entretien*).
+3. Retourne à *Plus* depuis une sous-page de *Plus*, puis **directement à l’Accueil** depuis tout onglet principal (*Historique*, *Projets*, *Bilan*, *Plus*).
+4. Uniquement sur l’Accueil : affiche *« Voulez-vous quitter l’application ? »*, sauvegarde les notes/modifications en attente, puis appelle `App.exitApp()` **sans jamais déconnecter l’utilisateur**.
+
+---
+
+## 5. Checklist de validation sur appareil Android réel
+
+- [ ] Tester la **vibration** dans *Réglages › Notifications & sons*.
+- [ ] Vérifier le badge de la **Bulle flottante** (non coupé sur petit écran) et son statut réel (`Autorisation Android accordée` après activation).
+- [ ] Tester le tap sur la **bulle ronde** quand FinTrack est en arrière-plan → ouvre les notifications (après reconnexion si > 15 min).
+- [ ] Tester **Contacts › Choisir dans mon répertoire** (ouvre le sélecteur Android natif ; import `.vcf` conservé en secours).
+- [ ] Tester le **bouton retour** depuis *Réglages › Notifications*, *Vidange et entretien › Pneus › Pneu AG*, *Bilan*, *Projets*, *Historique*, puis depuis *Accueil* (confirmation de sortie sans déconnexion).
+- [ ] Tester *Réglages › Planning & objectifs* (horaires journaliers, pause flexible, alertes fin de journée / journée manquée à confirmer avec motif + repos mobile dans le Bilan).
