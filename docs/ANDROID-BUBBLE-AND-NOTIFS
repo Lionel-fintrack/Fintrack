@@ -1,6 +1,6 @@
 # FinTrack Pro — Guide complet Android natif (Notifications, Vibration, Contacts, Bulle & Retour)
 
-> Ce document décrit exactement le contrat attendu par le pont JavaScript **`window.FinTrackAndroidBridge`** (défini dans `fintrack-notifs.js`, version `fintrack-v29`) afin que votre application Android native (`com.projectachievement.fintrackpro`) demande une seule fois les autorisations nécessaires et fonctionne sans aucune erreur.
+> Ce document décrit exactement le contrat attendu par le pont JavaScript **`window.FinTrackAndroidBridge`** (défini dans `fintrack-notifs.js`) et le gestionnaire de retour **`window.ftHandleAndroidBack`** (version `fintrack-v30`) afin que votre application Android native (`com.projectachievement.fintrackpro`) fonctionne sans aucune erreur.
 
 ---
 
@@ -81,12 +81,23 @@ Côté Android natif, à la première ouverture après installation :
 
 ---
 
-## 4. Bouton retour matériel Android (`@capacitor/app`)
+## 4. Bouton retour matériel Android (`@capacitor/app` ou `MainActivity.kt`)
 
-Le web enregistre automatiquement :
+Le web (`index.html`, `fintrack-v30`) expose globalement `window.ftHandleAndroidBack` (alias `window.FinTrackBack`), ré-arme automatiquement l’historique PWA après la première interaction utilisateur (protection Chrome 122+), et s’abonne avec réessai à :
 ```js
 Capacitor.Plugins.App.addListener("backButton", () => ftHandleAndroidBack());
 ```
+
+**Si le plugin `@capacitor/app` n’est pas installé ou ne capte pas la touche retour**, ajoutez ce relais dans `MainActivity.kt` :
+```kotlin
+onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+    override fun handleOnBackPressed() {
+        bridge.webView.evaluateJavascript("window.ftHandleAndroidBack && window.ftHandleAndroidBack()", null)
+    }
+})
+```
+*(Pensez ensuite à recompiler et réinstaller l’APK après chaque mise à jour des fichiers web sur GitHub si l’APK embarque les fichiers localement.)*
+
 Comportement exact :
 1. Ferme d’abord les modales / recherche / panneau de notifications.
 2. Remonte d’un cran dans la rubrique (*Réglages › Notifications* → *Réglages*, *Vidange et entretien › Pneus › Pneu AG* → *Pneus* → *Vidange et entretien*).
