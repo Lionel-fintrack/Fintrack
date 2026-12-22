@@ -1,24 +1,24 @@
 // Edge Function Supabase : FinTrack Pro AI -> Google Gemini (gemini-3.5-flash-lite)
 // Modes pris en charge :
-//   - quota_status      : lecture seule du quota restant (sans consommer de requête)
-//   - chat              : assistant conversationnel (Modules 1, 2, 3, 5, 6, 7)
-//   - monthly_report    : analyse financière approfondie du bilan mensuel (3 blocs : VTC / Autres activités / Global)
-//   - parse_transaction : extraction structurée JSON depuis un texte (Module 4, validation humaine requise)
-//   - scan_receipt      : lecture multimodale d'un reçu / facture / justificatif (Module 9)
+// - quota_status : lecture seule du quota restant (sans consommer de requête)
+// - chat : assistant conversationnel (Modules 1, 2, 3, 5, 6, 7)
+// - monthly_report : analyse financière approfondie du bilan mensuel (3 blocs : VTC / Autres activités / Global)
+// - parse_transaction : extraction structurée JSON depuis un texte (Module 4, validation humaine requise)
+// - scan_receipt : lecture multimodale d'un reçu / facture / justificatif (Module 9)
 //
 // Variables d'environnement requises (Supabase Secrets) :
-//   SUPABASE_URL
-//   SUPABASE_ANON_KEY
-//   GEMINI_API_KEY      (clé Google Gemini — JAMAIS exposée dans le navigateur)
+// SUPABASE_URL
+// SUPABASE_ANON_KEY
+// GEMINI_API_KEY (clé Google Gemini — JAMAIS exposée dans le navigateur)
 //
 // Prend en compte : planning 7 jours + historique daté, déclarations d'inactivité,
 // objectifs dynamiques (hebdo/mensuel), séparation stricte VTC / Autres activités,
 // consommation carburant fiable (intervalles multi-jours), et contexte profil non sensible.
 //
 // Quotas (contrôlés côté serveur via fintrack_ai_consume_quota) :
-//   - Essai gratuit           : 10 requêtes au total
-//   - Abonnement actif        : 10 requêtes / jour
-//   - Expiré / sans droits    : 0 requête
+// - Essai gratuit : 10 requêtes au total
+// - Abonnement actif : 10 requêtes / jour
+// - Expiré / sans droits : 0 requête
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 
@@ -252,11 +252,7 @@ function summarizeEntries(entries: Entry[]): PeriodTotals {
   };
 }
 
-function getScheduleDayType(
-  settings: Record<string, unknown>,
-  inactivity: Record<string, InactRecord>,
-  dateStr: string
-): string {
+function getScheduleDayType( settings: Record<string, unknown>, inactivity: Record<string, InactRecord>, dateStr: string ): string {
   const baseWork = getWorkDaysForDate(settings, dateStr);
   const isBaseWork = baseWork.includes(dayOfWeekUtc(dateStr));
   const decl = inactivity[dateStr];
@@ -277,16 +273,7 @@ function getScheduleDayType(
   return "scheduled_work";
 }
 
-function analyzePeriodGoal(
-  settings: Record<string, unknown>,
-  inactivity: Record<string, InactRecord>,
-  allEntries: Entry[],
-  kmMap: Record<string, KmRecord>,
-  start: string,
-  end: string,
-  today: string,
-  period: "week" | "month"
-) {
+function analyzePeriodGoal( settings: Record<string, unknown>, inactivity: Record<string, InactRecord>, allEntries: Entry[], kmMap: Record<string, KmRecord>, start: string, end: string, today: string, period: "week" | "month" ) {
   const wd = Math.max(1, Math.min(7, sanitizeWorkDays(settings.workDays, num(settings.wd) || 6).length));
   const ga = Math.max(0, num(settings.ga) || num(settings.goal));
   const gm = String(settings.gm || "day");
@@ -407,13 +394,7 @@ function analyzePeriodGoal(
   };
 }
 
-function analyzeFuelIntervals(
-  settings: Record<string, unknown>,
-  allEntries: Entry[],
-  kmMap: Record<string, KmRecord>,
-  start: string,
-  end: string
-) {
+function analyzeFuelIntervals( settings: Record<string, unknown>, allEntries: Entry[], kmMap: Record<string, KmRecord>, start: string, end: string ) {
   const fcRaw = (settings.fuelConfig && typeof settings.fuelConfig === "object")
     ? settings.fuelConfig as Record<string, unknown>
     : {};
@@ -560,408 +541,8 @@ function detectAnomalies(entries: Entry[]) {
   };
 }
 
-function buildCompactContext(
-  payload: Record<string, unknown>,
-  targetYm?: string,
-  userMeta?: Record<string, unknown>
-) {
+function buildCompactContext( payload: Record<string, unknown>, targetYm?: string, userMeta?: Record<string, unknown> ) {
   const settings = (payload.settings && typeof payload.settings === "object")
     ? payload.settings as Record<string, unknown>
     : {};
-  const inactivity = (payload.inactivity && typeof payload.inactivity === "object" && !Array.isArray(payload.inactivity))
-    ? payload.inactivity as Record<string, InactRecord>
-    : {};
-  const kmMap = (payload.km && typeof payload.km === "object" && !Array.isArray(payload.km))
-    ? payload.km as Record<string, KmRecord>
-    : {};
-  const currency = String(settings.currency || "FCFA").slice(0, 12);
-  const allEntries = Array.isArray(payload.entries) ? payload.entries as Entry[] : [];
-
-  const now = new Date();
-  const today = now.toISOString().slice(0, 10);
-  const curYm = targetYm && /^\d{4}-\d{2}$/.test(targetYm) ? targetYm : today.slice(0, 7);
-
-  const [yNum, mNum] = curYm.split("-").map(Number);
-  const daysInMonth = new Date(Date.UTC(yNum, mNum, 0)).getUTCDate();
-  const monthStart = `${curYm}-01`;
-  const monthEnd = `${curYm}-${String(daysInMonth).padStart(2, "0")}`;
-  const elapsedDays = curYm === today.slice(0, 7) ? Math.max(1, now.getUTCDate()) : daysInMonth;
-
-  const prevDate = new Date(Date.UTC(yNum, mNum - 2, 1));
-  const prevYm = prevDate.toISOString().slice(0, 7);
-
-  const weekStart = mondayOfUtc(today);
-  const weekEnd = addDaysUtc(weekStart, 6);
-
-  const todayEntries = allEntries.filter((e) => e.date === today);
-  const weekEntries = allEntries.filter((e) => typeof e.date === "string" && e.date >= weekStart && e.date <= weekEnd);
-  const monthEntries = allEntries.filter((e) => typeof e.date === "string" && e.date.slice(0, 7) === curYm);
-  const prevMonthEntries = allEntries.filter((e) => typeof e.date === "string" && e.date.slice(0, 7) === prevYm);
-
-  const thisMonth = summarizeEntries(monthEntries);
-  const prevMonth = summarizeEntries(prevMonthEntries);
-
-  const curWorkDays = sanitizeWorkDays(settings.workDays, num(settings.wd) || 6);
-  const weekDynamicGoal = analyzePeriodGoal(settings, inactivity, allEntries, kmMap, weekStart, weekEnd, today, "week");
-  const monthDynamicGoal = analyzePeriodGoal(settings, inactivity, allEntries, kmMap, monthStart, monthEnd, today, "month");
-  const fuelReliabilityThisMonth = analyzeFuelIntervals(settings, allEntries, kmMap, monthStart, monthEnd);
-
-  // Projections linéaires simples (avec hypothèse explicite)
-  const projectedMonthExpenses = Math.round((thisMonth.expenses / elapsedDays) * daysInMonth);
-  const projectedMonthNet = Math.round((thisMonth.netProfit / elapsedDays) * daysInMonth);
-
-  // Soldes exacts FinTrack Pro (dt, ep, sf, fi, rb, fx, vehicle)
-  const dt = Array.isArray(payload.dt) ? payload.dt as Record<string, unknown>[] : [];
-  const totalDebtRemaining = dt.reduce((acc, d) => acc + (d && !d.paid ? Math.max(0, num(d.amt)) : 0), 0);
-
-  const ep = (payload.ep && typeof payload.ep === "object") ? payload.ep as Record<string, unknown> : {};
-  const savings = Math.max(0, sumArr(ep.dep) - sumArr(ep.rt) + sumArr(ep.ext));
-
-  const sf = (payload.sf && typeof payload.sf === "object") ? payload.sf as Record<string, unknown> : {};
-  const buffer = Math.max(0, sumArr(sf.dep));
-
-  const personalFundsOwed = Math.max(
-    0,
-    allEntries.reduce((a, e) => a + (e && e.t === "d" && e.av ? num(e.amt) : 0), 0) +
-      sumArr(payload.fi) -
-      sumArr(payload.rb)
-  );
-
-  const fx = Array.isArray(payload.fx) ? payload.fx as Record<string, unknown>[] : [];
-  const fixedCostsMonthlyCount = fx.length;
-  const fixedCostsRawSum = fx.reduce((a, f) => a + num(f?.amt), 0);
-
-  const vehicleLog = Array.isArray(payload.vehicle) ? payload.vehicle as Record<string, unknown>[] : [];
-  const monthVehicle = vehicleLog.filter((v) => typeof v?.date === "string" && (v.date as string).slice(0, 7) === curYm);
-  const monthVehicleCost = monthVehicle.reduce((a, v) => a + num(v.total), 0);
-
-  // Contexte profil STRICTEMENT non sensible (jamais d'e-mail, téléphone, PIN ou photo avatar)
-  const um = userMeta || {};
-  const profileContext = {
-    city: um.city ? String(um.city).slice(0, 60) : undefined,
-    country: um.country ? String(um.country).slice(0, 60) : undefined,
-    activityType: um.activity_type ? String(um.activity_type).slice(0, 40) : undefined,
-    platforms: Array.isArray(um.platforms) ? um.platforms.slice(0, 8).map((p) => String(p).slice(0, 30)) : undefined
-  };
-
-  return {
-    appName: "FinTrack Pro",
-    currency,
-    referenceDate: today,
-    month: curYm,
-    previousMonth: prevYm,
-    daysInMonth,
-    elapsedDays,
-    profileContext,
-    workSchedule: {
-      workingDaysPerWeek: curWorkDays.length,
-      workingDayNames: curWorkDays.map((d) => WEEKDAY_NAMES_FR[d]),
-      restDayNames: [1, 2, 3, 4, 5, 6, 0].filter((d) => !curWorkDays.includes(d)).map((d) => WEEKDAY_NAMES_FR[d])
-    },
-    dailyGoal: num(settings.goal),
-    today: summarizeEntries(todayEntries),
-    thisWeek: summarizeEntries(weekEntries),
-    thisMonth,
-    previousMonthSummary: prevMonth,
-    dynamicGoals: {
-      week: weekDynamicGoal,
-      month: monthDynamicGoal
-    },
-    fuelReliabilityThisMonth,
-    linearForecast: {
-      projectedMonthExpenses,
-      projectedMonthNet,
-      assumption: "Linear pace based on elapsed days in the month; actual results may vary."
-    },
-    anomaliesThisMonth: detectAnomalies(monthEntries),
-    debtRemaining: totalDebtRemaining,
-    recordedSavingsBalance: savings,
-    safetyBufferBalance: buffer,
-    personalFundsToRecover: personalFundsOwed,
-    fixedCostsMonthlyCount,
-    fixedCostsRawSum,
-    vehicleLogMonthCount: monthVehicle.length,
-    vehicleLogMonthDeclaredCost: monthVehicleCost,
-    totalEntriesCount: allEntries.length
-  };
-}
-
-function buildSystemInstruction(lang: "fr" | "en", mode: string): string {
-  const isEn = lang === "en";
-  if (mode === "parse_transaction") {
-    return isEn
-      ? "Extract one financial transaction from the user text into the required JSON schema. Set kind to 'd' for expense, 'r' for other revenue, or 'oa' for Other activities (sales, commerce, services). Use todayDate if no date is specified. Never invent extra numbers."
-      : "Extrais une seule opération financière depuis le texte de l'utilisateur selon le schéma JSON demandé. Utilise kind='d' pour une dépense, 'r' pour une autre recette, ou 'oa' pour Autres activités (vente, commerce, prestation). Utilise todayDate si aucune date n'est précisée. N'invente jamais de montant.";
-  }
-  if (mode === "scan_receipt") {
-    return isEn
-      ? "Read the uploaded receipt, invoice, or payment proof and extract fields strictly using the JSON schema. If unreadable or not a receipt, set readable=false and leave uncertain numeric fields at 0. Do not fabricate values."
-      : "Lis le reçu, la facture ou le justificatif de paiement fourni et extrais les champs strictement selon le schéma JSON. Si le document est illisible ou n'est pas un justificatif, mets readable=false et laisse les montants incertains à 0. N'invente aucune valeur.";
-  }
-  if (isEn) {
-    return [
-      "You are FinTrack Pro AI, a concise, accurate, pedagogical financial assistant inside FinTrack Pro (profitability tracker for VTC drivers and multi-activity professionals).",
-      "Always answer in clear English using the exact currency provided in the financial summary.",
-      "CRITICAL ACCOUNTING RULE: Present 3 distinct blocks when summarizing periods — 1) VTC / Transport activity (vtcNet, vtcRides, vtcWorkedDays), 2) Other activities (otherGross, otherCost, otherNet — NEVER added to VTC rides or VTC worked days), 3) Global financial result (netProfit = vtcNet + otherNet). Never double-count.",
-      "GOALS & SCHEDULE: Use dynamicGoals.week and dynamicGoals.month (adjustedDailyTarget, remainingWorkDays, surplus, periodStatus provisional vs final, situation A/B/C). Respect declared inactivity reasons and NEVER invent a reason for pendingUnconfirmedDates.",
-      "FUEL RELIABILITY: Use fuelReliabilityThisMonth. If status='insufficient', stay in monitoring mode without false alarms. Never invent daily splits for multiDayIntervals or zero km for missing days. Only give real-data-based advice.",
-      "Never invent numbers missing from the summary. Explicitly mention hypotheses/uncertainties for any forecast.",
-      "Never pretend you saved a transaction automatically; remind the user to confirm in FinTrack Pro.",
-      "Tailor advice gently using profileContext (city, country, activityType, platforms) when provided.",
-      mode === "monthly_report"
-        ? "Produce a structured deep monthly review with clear headings: 1) Key figures & VTC vs Other activities vs Global result, 2) Work schedule, declared inactivity & dynamic goals, 3) Expenses, anomalies & fuel reliability, 4) Forecast & savings capacity, 5) Constructive recommendations for next month."
-        : "Keep responses concise, actionable, and readable on a smartphone."
-    ].join(" ");
-  }
-  return [
-    "Tu es FinTrack Pro AI, un assistant financier concis, précis et pédagogue intégré à FinTrack Pro (suivi de rentabilité pour chauffeurs VTC et professionnels multi-activités).",
-    "Réponds toujours en français clair avec la devise exacte du résumé financier.",
-    "RÈGLE COMPTABLE CRITIQUE : distingue toujours les 3 blocs — 1) Activité VTC (vtcNet, vtcRides, vtcWorkedDays), 2) Autres activités (otherGross, otherCost, otherNet — jamais comptées dans les courses ni les jours travaillés VTC), 3) Résultat financier global (netProfit = vtcNet + otherNet). Aucun double comptage.",
-    "OBJECTIFS & PLANNING : utilise dynamicGoals.week et dynamicGoals.month (adjustedDailyTarget, remainingWorkDays, surplus, periodStatus provisoire vs complet, situation A/B/C). Respecte les motifs d’inactivité déclarés et n’invente JAMAIS de raison pour pendingUnconfirmedDates.",
-    "CARBURANT FIABLE : utilise fuelReliabilityThisMonth. Si status='insufficient', reste en mode surveillance sans alerte injustifiée. N’invente jamais de répartition quotidienne sur multiDayIntervals ni de 0 km pour les jours sans relevé. Conseils basés uniquement sur les données réelles.",
-    "N’invente jamais un chiffre absent des données fournies. Précise toujours les hypothèses et incertitudes pour toute prévision.",
-    "Ne prétends jamais avoir enregistré une opération automatiquement : rappelle à l’utilisateur de valider dans FinTrack Pro.",
-    "Adapte tes conseils au profileContext (ville, pays, activité, plateformes) lorsqu’il est renseigné.",
-    mode === "monthly_report"
-      ? "Produis une analyse financière mensuelle approfondie structurée : 1) Chiffres clés (VTC / Autres activités / Global sans double comptage), 2) Planning, inactivité déclarée et objectifs dynamiques, 3) Dépenses, anomalies et fiabilité carburant, 4) Prévisions et capacité d’épargne, 5) Recommandations constructives pour le mois suivant."
-      : "Fais des réponses courtes, pratiques et lisibles sur smartphone."
-  ].join(" ");
-}
-
-function extractOutputText(data: Record<string, unknown>): string {
-  if (typeof data.output_text === "string" && data.output_text.trim()) {
-    return data.output_text.trim();
-  }
-  if (Array.isArray(data.steps)) {
-    const parts: string[] = [];
-    for (const step of data.steps) {
-      const s = step as Record<string, unknown>;
-      if (s?.type === "model_output" && Array.isArray(s.content)) {
-        for (const c of s.content) {
-          const item = c as Record<string, unknown>;
-          if (item?.type === "text" && typeof item.text === "string") parts.push(item.text);
-        }
-      }
-    }
-    if (parts.length) return parts.join("").trim();
-  }
-  return "";
-}
-
-const TX_SCHEMA = {
-  type: "object",
-  properties: {
-    kind: { type: "string", enum: ["d", "r", "oa"] },
-    amount: { type: "number" },
-    cost: { type: "number" },
-    category: { type: "string" },
-    activity: { type: "string" },
-    description: { type: "string" },
-    date: { type: "string" },
-    payment: { type: "string" }
-  },
-  required: ["kind", "amount", "category", "description", "date"]
-};
-
-const RECEIPT_SCHEMA = {
-  type: "object",
-  properties: {
-    readable: { type: "boolean" },
-    merchant: { type: "string" },
-    amount: { type: "number" },
-    tax: { type: "number" },
-    currency: { type: "string" },
-    date: { type: "string" },
-    category: { type: "string" },
-    description: { type: "string" }
-  },
-  required: ["readable", "merchant", "amount", "date", "category", "description"]
-};
-
-async function callGemini(apiKey: string, payload: Record<string, unknown>) {
-  const res = await fetch(GEMINI_ENDPOINT, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey
-    },
-    body: JSON.stringify(payload)
-  });
-  return res;
-}
-
-Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
-  if (req.method !== "POST") return jsonResponse({ error: "method_not_allowed" }, 405);
-
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const geminiApiKey = Deno.env.get("GEMINI_API_KEY");
-  if (!supabaseUrl || !supabaseAnonKey || !geminiApiKey) {
-    return jsonResponse({ error: "missing_server_config" }, 500);
-  }
-
-  const authHeader = req.headers.get("Authorization") ?? "";
-  if (!authHeader.startsWith("Bearer ")) {
-    return jsonResponse({ error: "not_authenticated" }, 401);
-  }
-
-  const client = createClient(supabaseUrl, supabaseAnonKey, {
-    global: { headers: { Authorization: authHeader } }
-  });
-
-  const { data: userData, error: userErr } = await client.auth.getUser();
-  if (userErr || !userData?.user) return jsonResponse({ error: "not_authenticated" }, 401);
-
-  let body: Record<string, unknown> = {};
-  try {
-    body = await req.json();
-  } catch {
-    return jsonResponse({ error: "invalid_json" }, 400);
-  }
-
-  const lang: "fr" | "en" = body.lang === "en" ? "en" : "fr";
-  const rawMode = String(body.mode || "chat");
-  const mode = ["quota_status", "chat", "monthly_report", "parse_transaction", "scan_receipt"].includes(rawMode)
-    ? rawMode
-    : "chat";
-
-  // Lecture seule du quota (aucune consommation)
-  if (mode === "quota_status") {
-    const { data: qStatus, error: qErr } = await client.rpc("fintrack_ai_quota_status", {
-      p_trial_total_limit: TRIAL_TOTAL_LIMIT,
-      p_paid_daily_limit: PAID_DAILY_LIMIT
-    });
-    if (qErr) return jsonResponse({ error: "quota_check_failed" }, 500);
-    return jsonResponse({ quota: qStatus }, 200);
-  }
-
-  const message = String(body.message || "").trim();
-  const targetYm = typeof body.month === "string" ? body.month : undefined;
-  const todayStr = new Date().toISOString().slice(0, 10);
-
-  if ((mode === "chat" || mode === "parse_transaction") && !message) {
-    return jsonResponse({ error: "empty_message" }, 400);
-  }
-  if (message.length > MAX_MESSAGE_LEN) {
-    return jsonResponse({ error: "message_too_long", max: MAX_MESSAGE_LEN }, 400);
-  }
-
-  let imageMime = "";
-  let imageData = "";
-  if (mode === "scan_receipt") {
-    imageMime = String(body.mimeType || "").toLowerCase();
-    imageData = String(body.imageBase64 || "").replace(/^data:[^;]+;base64,/, "");
-    if (!ALLOWED_IMAGE_MIMES.has(imageMime) || !imageData) {
-      return jsonResponse({ error: "invalid_image" }, 400);
-    }
-    if (imageData.length > MAX_IMAGE_B64_LEN) {
-      return jsonResponse({ error: "image_too_large" }, 413);
-    }
-  }
-
-  // 1. Lire uniquement les données du propriétaire (RLS strict)
-  const { data: row, error: dataErr } = await client
-    .from("fintrack_data")
-    .select("payload")
-    .eq("user_id", userData.user.id)
-    .maybeSingle();
-
-  if (dataErr) return jsonResponse({ error: "data_read_failed" }, 500);
-
-  // 2. Contrôle et consommation atomique du quota AVANT appel Gemini
-  const { data: quota, error: quotaErr } = await client.rpc("fintrack_ai_consume_quota", {
-    p_trial_total_limit: TRIAL_TOTAL_LIMIT,
-    p_paid_daily_limit: PAID_DAILY_LIMIT
-  });
-  if (quotaErr || !quota) return jsonResponse({ error: "quota_check_failed" }, 500);
-  if (quota.allowed !== true) {
-    return jsonResponse({ error: quota.reason || "quota_exceeded", quota }, 429);
-  }
-
-  const payload = (row && row.payload && typeof row.payload === "object")
-    ? row.payload as Record<string, unknown>
-    : {};
-  const settings = (payload.settings && typeof payload.settings === "object")
-    ? payload.settings as Record<string, unknown>
-    : {};
-  const currency = String(settings.currency || "FCFA").slice(0, 12);
-
-  try {
-    let reqBody: Record<string, unknown>;
-
-    if (mode === "parse_transaction") {
-      reqBody = {
-        model: MODEL,
-        input: `todayDate=${todayStr}; currency=${currency}; text=${message}`,
-        system_instruction: buildSystemInstruction(lang, mode),
-        generation_config: { thinking_level: "minimal" },
-        response_format: { type: "text", mime_type: "application/json", schema: TX_SCHEMA },
-        store: false
-      };
-    } else if (mode === "scan_receipt") {
-      reqBody = {
-        model: MODEL,
-        input: [
-          { type: "image", mime_type: imageMime, data: imageData },
-          { type: "text", text: `todayDate=${todayStr}; defaultCurrency=${currency}. Extract receipt details.` }
-        ],
-        system_instruction: buildSystemInstruction(lang, mode),
-        generation_config: { thinking_level: "minimal" },
-        response_format: { type: "text", mime_type: "application/json", schema: RECEIPT_SCHEMA },
-        store: false
-      };
-    } else {
-      const userMeta = (userData.user.user_metadata && typeof userData.user.user_metadata === "object")
-        ? userData.user.user_metadata as Record<string, unknown>
-        : {};
-      const summary = buildCompactContext(payload, targetYm, userMeta);
-      const userPrompt = mode === "monthly_report"
-        ? `${lang === "en" ? "Analyze this monthly FinTrack Pro summary:" : "Analyse ce bilan mensuel FinTrack Pro :"}\n${JSON.stringify(summary)}`
-        : `${lang === "en" ? "Financial summary (JSON):" : "Résumé financier (JSON) :"}\n${JSON.stringify(summary)}\n\n${lang === "en" ? "User question:" : "Question de l'utilisateur :"}\n${message}`;
-
-      reqBody = {
-        model: MODEL,
-        input: userPrompt,
-        system_instruction: buildSystemInstruction(lang, mode),
-        generation_config: { thinking_level: "minimal" },
-        store: false
-      };
-    }
-
-    const geminiRes = await callGemini(geminiApiKey, reqBody);
-    if (!geminiRes.ok) {
-      const errText = await geminiRes.text().catch(() => "");
-      console.error("Gemini API error", geminiRes.status, errText.slice(0, 300));
-      return jsonResponse({ error: "gemini_upstream_error", status: geminiRes.status, quota }, 502);
-    }
-
-    const data = await geminiRes.json() as Record<string, unknown>;
-    const rawText = extractOutputText(data);
-    if (!rawText) return jsonResponse({ error: "empty_ai_response", quota }, 502);
-
-    if (mode === "parse_transaction" || mode === "scan_receipt") {
-      let parsed: Record<string, unknown>;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        return jsonResponse({ error: "invalid_ai_json", quota }, 502);
-      }
-      return jsonResponse({
-        draft: parsed,
-        model: MODEL,
-        quota
-      }, 200);
-    }
-
-    return jsonResponse({
-      reply: rawText,
-      month: targetYm || todayStr.slice(0, 7),
-      model: MODEL,
-      quota
-    }, 200);
-  } catch (err) {
-    console.error("Gemini fetch failure", err);
-    return jsonResponse({ error: "gemini_network_error", quota }, 502);
-  }
-});
+  const inactivity = (payload.inactivity && typeof payload.inactivity === "object" && !Array.
