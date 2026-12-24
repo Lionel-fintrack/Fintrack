@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#0B1F4B">
+  <title>FinTrack Pro — Administration</title>
+  <link rel="icon" href="favicon.png">
+  <link rel="stylesheet" href="admin.css">
+  <script src="supabase-2.45.4.min.js"></script>
+</head>
+<body>
+  <div id="admGate" class="adm-gate">
+    <div class="adm-gate-card">
+      <div class="adm-brand"><span class="adm-dot"></span><strong>FinTrack Pro</strong><span class="adm-tag">Admin</span></div>
+      <h1 id="admGateTitle">Vérification sécurisée…</h1>
+      <p id="admGateDesc">Contrôle des droits administrateur côté serveur.</p>
+      <div id="admGateBody"></div>
+    </div>
+  </div>
+
+  <div id="admShell" class="adm-shell" hidden>
+    <aside class="adm-side">
+      <div class="adm-brand"><span class="adm-dot"></span><strong>FinTrack Pro</strong><span class="adm-tag" id="admRoleTag">Admin</span></div>
+      <nav class="adm-nav" id="admNav" aria-label="Navigation administration"></nav>
+      <div class="adm-side-foot">
+        <button type="button" class="adm-btn ghost" id="admLangBtn">EN</button>
+        <a href="index.html" class="adm-btn ghost" id="admDriverLink">Espace chauffeur</a>
+        <button type="button" class="adm-btn danger-ghost" id="admLogoutBtn">Déconnexion</button>
+      </div>
+    </aside>
+
+    <div class="adm-main">
+      <header class="adm-top">
+        <div class="adm-top-left">
+          <h1 id="admPageTitle">Tableau de bord</h1>
+          <span id="admLastUpdated" class="adm-muted"></span>
+        </div>
+        <div class="adm-top-right">
+          <button type="button" class="adm-btn" id="admRefreshBtn">Actualiser</button>
+          <a href="index.html" class="adm-btn primary adm-mobile-only" id="admDriverTop">Chauffeur</a>
+        </div>
+      </header>
+      <nav class="adm-tabs-mobile" id="admNavMobile" aria-label="Sections"></nav>
+      <main id="admContent" class="adm-content"></main>
+    </div>
+  </div>
+
+  <div id="admModal" class="adm-modal" hidden role="dialog" aria-modal="true">
+    <div class="adm-modal-backdrop" data-adm-close></div>
+    <div class="adm-modal-card" id="admModalCard"></div>
+  </div>
+
+  <div id="admToast" class="adm-toast" hidden></div>
+
+  <script src="admin.js"></script>
+</body>
+</html>
