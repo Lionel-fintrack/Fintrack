@@ -6,7 +6,7 @@
   "use strict";
 
   const SUPABASE_URL = "https://cimzdqtwtdzbjqnddtlj.supabase.co";
-  const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_q60_3B3q19o0x829V_dQ5g_7y-K2T7j";
+  const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_3ml9dcpSYp7P_nwOfGLa8A_wiKeIz_I";
   const APP_URL = "https://fintrackpro.app/";
   const SPACE_KEY = "ft_active_space";
 
