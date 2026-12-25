@@ -1,0 +1,277 @@
+/* FinTrack — Styles du module centralisé de notifications, sons et vibrations */
+.ft-ns-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ft-ns-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+@media (max-width: 360px) {
+  .ft-ns-mode-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ft-ns-mode-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.ft-ns-mode-btn strong {
+  font-size: 13.5px;
+  line-height: 1.25;
+}
+
+.ft-ns-mode-btn small {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.3;
+  font-weight: 500;
+}
+
+.ft-ns-mode-btn.on {
+  border-color: var(--yel);
+  background: color-mix(in srgb, var(--yel) 14%, var(--panel));
+}
+
+.ft-ns-cat {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 11px 12px;
+  background: var(--bg);
+}
+
+.ft-ns-cat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.ft-ns-cat-head b {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.ft-ns-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--panel);
+  text-align: center;
+  max-width: 100%;
+  white-space: normal;
+  flex: 0 1 auto;
+}
+
+.ft-ns-badge.ok {
+  border-color: var(--pos);
+  color: var(--pos);
+}
+
+.ft-ns-badge.pending {
+  border-color: var(--yel);
+  color: #8a6400;
+  background: color-mix(in srgb, var(--yel) 14%, var(--panel));
+}
+
+:root[data-theme="dark"] .ft-ns-badge.pending {
+  color: var(--yel);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .ft-ns-badge.pending {
+    color: var(--yel);
+  }
+}
+
+.ft-ns-sound-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.ft-ns-sound-row select {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.ft-ns-preview-btn {
+  flex: 0 0 auto;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ft-ns-preview-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ft-ns-test-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.ft-ns-test-row .btn {
+  flex: 1 1 140px;
+  margin-top: 0;
+}
+
+.ft-ns-bubble-card {
+  border-left: 4px solid var(--yel);
+}
+
+.ft-ns-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 0;
+}
+
+.ft-ns-card-head > b {
+  flex: 1 1 160px;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.ft-ns-card-head > .ft-ns-badge {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
+.ft-ns-note-warn {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--yel) 11%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--yel) 35%, var(--line));
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.ft-ns-offline-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.ft-ns-offline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ft-ns-offline-head b {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.ft-ns-perm-prompt {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: 78px;
+  z-index: 950;
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 14px 15px;
+  border-radius: 16px;
+  background: var(--hero, #0B1F4B);
+  color: var(--hero-ink, #fff);
+  border: 2px solid var(--yel, #F5B000);
+  box-shadow: 0 12px 28px rgba(11, 31, 75, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ft-ns-perm-copy strong {
+  display: block;
+  font-size: 14.5px;
+  margin-bottom: 4px;
+}
+
+.ft-ns-perm-copy p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  opacity: 0.92;
+}
+
+.ft-ns-perm-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ft-ns-perm-allow,
+.ft-ns-perm-later {
+  flex: 1 1 130px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ft-ns-perm-allow {
+  border: 0;
+  background: var(--yel, #F5B000);
+  color: #0B1F4B;
+}
+
+.ft-ns-perm-later {
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: transparent;
+  color: #fff;
+}
