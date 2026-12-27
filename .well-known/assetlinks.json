@@ -1,0 +1,15 @@
+
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.projectachievement.fintrackpro",
+      "sha256_cert_fingerprints": [
+        "9D:4A:02:9B:C2:E3:86:77:31:EA:15:93:D3:69:9B:82:C3:83:FF:03:7C:14:2E:09:59:A5:C3:AB:CE:BB:44:17"
+      ]
+    }
+  }
+]
